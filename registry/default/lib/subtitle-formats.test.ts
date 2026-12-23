@@ -83,6 +83,27 @@ Dialogue: 3,0:00:05.00,0:00:07.00,Default,,0,0,0,,{\\k50}Ka{\\kf50}ra{\\ko100}ok
       ['oke', 1000, 2000],
     ]);
   });
+
+  it('applies font-name and style-reset overrides whose argument starts with a letter', () => {
+    const track = parseSubtitleText({
+      format: 'ass',
+      input: `[V4+ Styles]
+Format: Name, Fontname, Fontsize
+Style: Default,Arial,20
+Style: Alt,Times,50
+
+[Events]
+Format: Start, End, Style, Text
+Dialogue: 0:00:01.00,0:00:04.00,Default,{\\fnGeorgia}a{\\rAlt}b{\\r}c{\\fnComic Sans MS\\fs30}d{\\fn}e`,
+    });
+    expect(track.cues[0].spans.map((span) => [span.text, span.style?.fontFamily, span.style?.fontSize])).toEqual([
+      ['a', 'Georgia', 20],
+      ['b', 'Times', 50],
+      ['c', 'Arial', 20],
+      ['d', 'Comic Sans MS', 30],
+      ['e', 'Arial', 30],
+    ]);
+  });
 });
 
 describe('LRC and SBV', () => {
