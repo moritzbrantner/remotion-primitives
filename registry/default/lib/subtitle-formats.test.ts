@@ -29,6 +29,53 @@ describe('SRT', () => {
     expect(track.cues[0].spans[0].style?.fontWeight).toBe('bold');
     expect(track.cues[0].spans.at(-1)?.style?.fontStyle).toBe('italic');
   });
+
+  it('turns <br> and <br /> into line breaks', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input: '1\n00:00:01,000 --> 00:00:02,000\nHello<br>World\n\n2\n00:00:03,000 --> 00:00:04,000\nHello<br />World<BR/>again\n',
+    });
+
+    expect(track.cues.map((cue) => cue.text)).toEqual(['Hello\nWorld', 'Hello\nWorld\nagain']);
+  });
+
+  it('keeps the surrounding style across a <br>', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input: '1\n00:00:01,000 --> 00:00:02,000\n<i>Hello<br>World</i> plain\n',
+    });
+
+    expect(track.cues[0].text).toBe('Hello\nWorld plain');
+    expect(track.cues[0].spans.map((span) => [span.text, span.style?.fontStyle])).toEqual([
+      ['Hello', 'italic'],
+      ['\n', 'italic'],
+      ['World', 'italic'],
+      [' plain', undefined],
+    ]);
+  });
+
+  it('keeps angle brackets that are not tags', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input:
+        '1\n00:00:01,000 --> 00:00:02,000\n1 < 2 and 3 > 2\n\n2\n00:00:03,000 --> 00:00:04,000\n<3 you, <bob@example.com> & a<<b>b</b>\n',
+    });
+
+    expect(track.cues.map((cue) => cue.text)).toEqual(['1 < 2 and 3 > 2', '<3 you, <bob@example.com> & a<b']);
+    expect(track.cues[1].spans.at(-1)).toMatchObject({ text: 'b', style: { fontWeight: 'bold' } });
+  });
+
+  it('splits cues at a separator line that holds only whitespace', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input: '1\n00:00:01,000 --> 00:00:02,000\nOne\n \n2\n00:00:03,000 --> 00:00:04,000\nTwo\n',
+    });
+
+    expect(track.cues.map((cue) => [cue.id, cue.startMs, cue.text])).toEqual([
+      ['1', 1000, 'One'],
+      ['2', 3000, 'Two'],
+    ]);
+  });
 });
 
 describe('WebVTT', () => {
@@ -43,6 +90,38 @@ describe('WebVTT', () => {
     expect(track.cues[0].position?.position).toBe('40%');
     expect(track.cues[0].position?.line).toBe('80%');
     expect(track.cues[0].position?.size).toBe('60%');
+  });
+
+  it('removes timestamp tags and keeps the text around them', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input: 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nOne <00:00:01.500>two <00:02.000>three, 1 < 2\n',
+    });
+
+    expect(track.cues[0].text).toBe('One two three, 1 < 2');
+  });
+
+  it('reads the classes and the name of a voice tag', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input: 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v.loud Bob>Hello</v> there\n',
+    });
+
+    expect(track.cues[0].actor).toBe('Bob');
+    expect(track.cues[0].text).toBe('Hello there');
+    expect(track.cues[0].spans.map((span) => [span.text, span.classes])).toEqual([
+      ['Hello', ['loud']],
+      [' there', undefined],
+    ]);
+  });
+
+  it('splits cues at a separator line that holds only whitespace', () => {
+    const track = parseSubtitleText({
+      format: 'auto',
+      input: 'WEBVTT\n \n00:00:01.000 --> 00:00:02.000\nOne\n\t\n00:00:03.000 --> 00:00:04.000\nTwo\n',
+    });
+
+    expect(track.cues.map((cue) => cue.text)).toEqual(['One', 'Two']);
   });
 });
 
@@ -119,6 +198,19 @@ describe('LRC and SBV', () => {
       format: 'sbv',
     });
     expect(track.cues.map((cue) => cue.text)).toEqual(['Hello', 'World']);
+  });
+
+  it('splits SBV blocks at a separator line that holds only whitespace', () => {
+    const track = parseSubtitleText({
+      input: '0:00:01.000,0:00:02.500\nHello<br>you\n  \n0:00:03.000,0:00:04.000\nWorld',
+      format: 'sbv',
+    });
+    expect(track.cues.map((cue) => cue.text)).toEqual(['Hello\nyou', 'World']);
+  });
+
+  it('turns <br> into a line break in LRC', () => {
+    const track = parseSubtitleText({ input: '[00:01.00]One<br>more\n[00:03.50]Two', format: 'lrc' });
+    expect(track.cues[0].text).toBe('One\nmore');
   });
 });
 

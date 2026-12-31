@@ -143,6 +143,29 @@ function splitLimited(value: string, count: number) {
   return result;
 }
 
+// A `<` starts markup only when a tag follows. Everything else stays cue text, so `1 < 2 and 3 > 2`
+// survives. The three alternatives:
+// - `<name>`, `</name>`, `<name.class annotation>`, `<name attribute="…">`, `<name />`: the name
+//   starts with a letter and is followed by a class, whitespace, `/` or `>`.
+// - a timestamp tag such as WebVTT's `<00:00:01.500>` or enhanced LRC's `<00:12.34>`.
+// - a comment or declaration, `<!-- … -->`.
+const markupTagPattern =
+  /<(?:(\/?)([a-z][a-z0-9]*)((?:[\s.][^<>]*?)?)(\/?)|(?:\d+:)?\d+:\d{2}\.\d{1,3}|![^>]*)>/gi;
+
+// What follows a tag name: `.loud.fast Bob` is the classes `loud` and `fast` and the annotation `Bob`.
+function splitTagRest(rest: string) {
+  const annotationStart = rest.search(/\s/);
+  const classPart = annotationStart < 0 ? rest : rest.slice(0, annotationStart);
+  return {
+    classes: classPart.split('.').filter(Boolean),
+    annotation: annotationStart < 0 ? '' : rest.slice(annotationStart).trim(),
+  };
+}
+
+// Blocks are separated by blank lines. A line that holds only spaces or tabs is blank too:
+// files in the wild often carry trailing whitespace on the separator.
+const splitBlocks = (input: string) => input.split(/\n(?:[^\S\n]*\n)+/);
+
 function parseHtmlishMarkup(input: string): MarkupResult {
   const spans: SubtitleSpan[] = [];
   const stack: Array<{ tag: string; previous: SubtitleCueStyle; previousClasses: string[] }> = [];
@@ -153,7 +176,7 @@ function parseHtmlishMarkup(input: string): MarkupResult {
   let cursor = 0;
 
   const append = (raw: string) => {
-    const text = decodeEntities(raw.replace(/<br\s*\/?\s*>/gi, '\n'));
+    const text = decodeEntities(raw);
     if (!text) return;
     plain += text;
     spans.push({
@@ -163,19 +186,15 @@ function parseHtmlishMarkup(input: string): MarkupResult {
     });
   };
 
-  const tagPattern = /<([^>]+)>/g;
-  for (const match of input.matchAll(tagPattern)) {
+  for (const match of input.matchAll(markupTagPattern)) {
     const index = match.index ?? 0;
     append(input.slice(cursor, index));
     cursor = index + match[0].length;
 
-    const source = match[1].trim();
-    if (!source) continue;
-    if (source.startsWith('!')) continue;
-
-    const closing = source.startsWith('/');
-    const tagSource = closing ? source.slice(1).trim() : source;
-    const name = tagSource.split(/[\s.]/, 1)[0].toLowerCase();
+    const [, closing, tagName, rest, selfClosing] = match;
+    // A timestamp tag or a comment: removed, nothing else to do.
+    if (tagName === undefined) continue;
+    const name = tagName.toLowerCase();
 
     if (closing) {
       const stackIndex = stack.map((entry) => entry.tag).lastIndexOf(name);
@@ -188,6 +207,13 @@ function parseHtmlishMarkup(input: string): MarkupResult {
       continue;
     }
 
+    if (name === 'br') {
+      append('\n');
+      continue;
+    }
+    // `<i/>` opens nothing, so there is nothing to style or to close later.
+    if (selfClosing) continue;
+
     const previous = { ...style };
     const previousClasses = [...classes];
     stack.push({ tag: name, previous, previousClasses });
@@ -196,14 +222,14 @@ function parseHtmlishMarkup(input: string): MarkupResult {
     else if (name === 'i') style = { ...style, fontStyle: 'italic' };
     else if (name === 'u') style = { ...style, underline: true };
     else if (name === 'font') {
-      const color = tagSource.match(/\bcolor\s*=\s*["']?([^\s"'>]+)/i)?.[1];
+      const color = rest.match(/\bcolor\s*=\s*["']?([^\s"'>]+)/i)?.[1];
       if (color) style = { ...style, color };
     } else if (name === 'c') {
-      const classPart = tagSource.slice(1).replace(/^\./, '');
-      classes = classPart ? classPart.split('.').filter(Boolean) : [];
+      classes = splitTagRest(rest).classes;
     } else if (name === 'v') {
-      const voice = tagSource.slice(1).trim();
-      if (voice) actor = voice;
+      const voice = splitTagRest(rest);
+      if (voice.classes.length) classes = voice.classes;
+      if (voice.annotation) actor = voice.annotation;
     }
   }
 
@@ -469,7 +495,7 @@ function parseAss(input: string, format: 'ass' | 'ssa'): SubtitleTrack {
 }
 
 function parseSrt(input: string): SubtitleTrack {
-  const blocks = normalizeInput(input).trim().split(/\n{2,}/);
+  const blocks = splitBlocks(normalizeInput(input).trim());
   const cues: SubtitleCue[] = [];
   for (const block of blocks) {
     const lines = block.split('\n');
@@ -496,12 +522,12 @@ function parseSrt(input: string): SubtitleTrack {
 
 function parseVtt(input: string): SubtitleTrack {
   const normalized = normalizeInput(input);
-  const blocks = normalized.split(/\n{2,}/);
+  const blocks = splitBlocks(normalized);
   const cues: SubtitleCue[] = [];
   const metadata: Record<string, string> = {};
 
   for (const block of blocks) {
-    const lines = block.split('\n').filter((line) => line.length > 0);
+    const lines = block.split('\n').filter((line) => line.trim().length > 0);
     if (!lines.length) continue;
     if (lines[0].startsWith('WEBVTT')) {
       if (lines[0].slice(6).trim()) metadata.header = lines[0].slice(6).trim();
@@ -544,7 +570,7 @@ function parseVtt(input: string): SubtitleTrack {
 }
 
 function parseSbv(input: string): SubtitleTrack {
-  const blocks = normalizeInput(input).trim().split(/\n{2,}/);
+  const blocks = splitBlocks(normalizeInput(input).trim());
   const cues: SubtitleCue[] = [];
   for (const block of blocks) {
     const lines = block.split('\n');
